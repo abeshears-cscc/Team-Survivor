@@ -621,21 +621,27 @@ button:focus-visible{
 
 <script type="module">
 
-import { db }
+import {
+    studentDb as db,
+    studentAuth as auth,
+    onAuthStateChanged,
+    setPersistence,
+    browserLocalPersistence,
+    signInAnonymously,
+    signOut
+}
 from "./firebase.js";
 
 import {
     collection,
     doc,
-    updateDoc,
     getDoc,
-    getDocs,
     onSnapshot,
     query,
     runTransaction,
     where
 }
-from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
 
 let teamId = null;
 let gameCode = null;
@@ -657,6 +663,8 @@ let unsubscribeGame = null;
 let unsubscribeVote = null;
 let unsubscribeLegacyVote = null;
 let unsubscribeResults = null;
+let anonymousSignInPending = false;
+let studentAuthReady = false;
 
 const REWARD_CHANCES = {
     Safe:1,
@@ -707,13 +715,36 @@ localStorage.getItem("survivorTeamId");
 const savedGame =
 localStorage.getItem("survivorGameCode");
 
-if(savedTeam && savedGame){
+onAuthStateChanged(auth, async user=>{
+    if(user?.isAnonymous === true){
+        studentAuthReady = true;
+        if(savedTeam && savedGame && !teamId && !gameCode){
+            teamId = savedTeam;
+            gameCode = savedGame;
+            await loadExistingTeam();
+        }
+        return;
+    }
 
-    teamId = savedTeam;
-    gameCode = savedGame;
+    if(anonymousSignInPending)
+        return;
 
-    loadExistingTeam();
-}
+    anonymousSignInPending = true;
+    try{
+        if(user)
+            await signOut(auth);
+        await setPersistence(auth, browserLocalPersistence);
+        await signInAnonymously(auth);
+    }catch(error){
+        joinStatus.textContent =
+            `Unable to start a student session: ${error.message}`;
+        joinStatus.classList.remove("hidden");
+        if(!joinDialog.open)
+            joinDialog.showModal();
+    }finally{
+        anonymousSignInPending = false;
+    }
+});
 
 document
 .getElementById("joinBtn")
@@ -732,13 +763,23 @@ document
 
 async function joinGame(){
 
+    if(!studentAuthReady || !auth.currentUser){
+        joinStatus.textContent = "Starting a secure student session. Try again shortly.";
+        joinStatus.classList.remove("hidden");
+        return;
+    }
+
     const requestedGameCode =
         gameCodeInput.value.trim();
 
-    if(!requestedGameCode || requestedGameCode.includes("/")){
+    if(
+        !requestedGameCode ||
+        requestedGameCode.includes("/") ||
+        requestedGameCode.length > 100
+    ){
 
         alert(
-        "Enter a valid game code"
+        "Enter a valid game code of 1 to 100 characters"
         );
 
         return;
@@ -747,28 +788,10 @@ async function joinGame(){
     const teamName =
         teamNameInput.value.trim();
 
-    if(!teamName){
+    if(!teamName || teamName.length > 80){
 
         alert(
-        "Enter a team name"
-        );
-
-        return;
-    }
-
-    const gameSnap =
-    await getDoc(
-        doc(
-            db,
-            "games",
-            requestedGameCode
-        )
-    );
-
-    if(!gameSnap.exists()){
-
-        alert(
-        "Game not found. Check the game code."
+        "Enter a team name of 1 to 80 characters"
         );
 
         return;
@@ -784,6 +807,12 @@ async function joinGame(){
         return;
     }
 
+    const gameRef =
+    doc(
+        db,
+        "games",
+        requestedGameCode
+    );
     const teamsCollection =
     collection(
         db,
@@ -791,22 +820,6 @@ async function joinGame(){
         requestedGameCode,
         "teams"
     );
-
-    const existingTeams =
-    await getDocs(teamsCollection);
-
-    const nameAlreadyTaken =
-    existingTeams.docs.some(teamDoc=>
-        (teamDoc.data().normalizedName ??
-            teamDoc.data().name?.trim().normalize("NFKC").toLowerCase()) ===
-        normalizedName
-    );
-
-    if(nameAlreadyTaken){
-        alert("That team name is already taken in this game. Choose another name.");
-        return;
-    }
-
     const teamRef = doc(teamsCollection);
     const teamNameRef =
     doc(
@@ -817,38 +830,48 @@ async function joinGame(){
         encodedName
     );
 
-    let teamCreated;
+    let joinStatusCode;
 
     try{
-        teamCreated =
+        joinStatusCode =
         await runTransaction(
             db,
             async transaction=>{
+                const [gameSnap, nameSnap] =
+                    await Promise.all([
+                        transaction.get(gameRef),
+                        transaction.get(teamNameRef)
+                    ]);
 
-                const nameSnap =
-                await transaction.get(teamNameRef);
+                if(!gameSnap.exists())
+                    return "missing";
 
                 if(nameSnap.exists())
-                    return false;
+                    return "taken";
 
                 transaction.set(
                     teamNameRef,
                     {
                         teamId:teamRef.id,
-                        name:teamName
+                        name:teamName,
+                        nameKey:encodedName,
+                        uid:auth.currentUser.uid
                     }
                 );
 
                 transaction.set(
                     teamRef,
                     {
+                        uid:auth.currentUser.uid,
                         name:teamName,
                         normalizedName,
-                        score:100
+                        nameKey:encodedName,
+                        score:100,
+                        lastResultId:""
                     }
                 );
 
-                return true;
+                return "created";
             }
         );
     }catch(error){
@@ -856,16 +879,19 @@ async function joinGame(){
         return;
     }
 
-    if(!teamCreated){
+    if(joinStatusCode === "missing"){
+        alert("Game not found. Check the game code.");
+        return;
+    }
+
+    if(joinStatusCode === "taken"){
         alert("That team name is already taken in this game. Choose another name.");
         return;
     }
 
     stopCurrentGameListeners();
-    teamId =
-    teamRef.id;
-    gameCode =
-    requestedGameCode;
+    teamId = teamRef.id;
+    gameCode = requestedGameCode;
 
     localStorage.setItem(
         "survivorTeamId",
@@ -898,10 +924,20 @@ async function loadExistingTeam(){
         teamId
     );
 
-    const snap =
-    await getDoc(
-        teamRef
-    );
+    let snap;
+    try{
+        snap = await getDoc(teamRef);
+    }catch(error){
+        teamId = null;
+        gameCode = null;
+        gameCodeInput.value = savedGame ?? "";
+        joinStatus.textContent =
+            `Unable to restore your saved team: ${error.message}`;
+        joinStatus.classList.remove("hidden");
+        if(!joinDialog.open)
+            joinDialog.showModal();
+        return;
+    }
 
     if(!snap.exists()){
 

@@ -1,0 +1,330 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isLeader() {
+      return signedIn()
+        && request.auth.token.email == 'aaron.beshears@gmail.com'
+        && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    function isStudent() {
+      return signedIn()
+        && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+
+    function gamePath(gameCode) {
+      return /databases/$(database)/documents/games/$(gameCode);
+    }
+
+    function teamPath(gameCode, teamId) {
+      return /databases/$(database)/documents/games/$(gameCode)/teams/$(teamId);
+    }
+
+    function teamNamePath(gameCode, nameKey) {
+      return /databases/$(database)/documents/games/$(gameCode)/teamNames/$(nameKey);
+    }
+
+    function resultPath(gameCode, resultId) {
+      return /databases/$(database)/documents/games/$(gameCode)/results/$(resultId);
+    }
+
+    function ownsGame(gameCode) {
+      return isLeader()
+        && get(gamePath(gameCode)).data.ownerUid == request.auth.uid;
+    }
+
+    function ownsTeam(gameCode, teamId) {
+      return isStudent()
+        && exists(teamPath(gameCode, teamId))
+        && get(teamPath(gameCode, teamId)).data.uid == request.auth.uid;
+    }
+
+    function votingIsOpen(gameCode) {
+      return isStudent()
+        && get(gamePath(gameCode)).data.votingOpen == true;
+    }
+
+    function isCurrentRound(gameCode, round) {
+      return round == get(gamePath(gameCode)).data.round;
+    }
+
+    function validNewTeam(gameCode, teamId) {
+      let team = request.resource.data;
+      let reservation = getAfter(
+        teamNamePath(gameCode, team.nameKey)
+      ).data;
+      return isStudent()
+        && !exists(teamPath(gameCode, teamId))
+        && existsAfter(teamNamePath(gameCode, team.nameKey))
+        && team.keys().hasAll([
+          'uid',
+          'name',
+          'normalizedName',
+          'nameKey',
+          'score',
+          'lastResultId'
+        ])
+        && team.keys().hasOnly([
+          'uid',
+          'name',
+          'normalizedName',
+          'nameKey',
+          'score',
+          'lastResultId'
+        ])
+        && team.uid == request.auth.uid
+        && team.name is string
+        && team.name.size() > 0
+        && team.name.size() <= 80
+        && team.normalizedName is string
+        && team.nameKey is string
+        && team.nameKey.size() > 0
+        && team.nameKey.size() <= 1400
+        && team.score == 100
+        && team.lastResultId == ''
+        && reservation.teamId == teamId
+        && reservation.name == team.name
+        && reservation.nameKey == team.nameKey
+        && reservation.uid == request.auth.uid;
+    }
+
+    function validNewTeamName(gameCode, nameId) {
+      let reservation = request.resource.data;
+      let team = getAfter(
+        teamPath(gameCode, reservation.teamId)
+      ).data;
+      return isStudent()
+        && !exists(teamNamePath(gameCode, nameId))
+        && existsAfter(teamPath(gameCode, reservation.teamId))
+        && reservation.keys().hasAll([
+          'teamId',
+          'name',
+          'nameKey',
+          'uid'
+        ])
+        && reservation.keys().hasOnly([
+          'teamId',
+          'name',
+          'nameKey',
+          'uid'
+        ])
+        && reservation.uid == request.auth.uid
+        && reservation.name is string
+        && reservation.name.size() > 0
+        && reservation.name.size() <= 80
+        && reservation.nameKey == nameId
+        && team.uid == request.auth.uid
+        && team.name == reservation.name
+        && team.nameKey == nameId;
+    }
+
+    function validGameUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return request.resource.data.ownerUid == resource.data.ownerUid
+        && (
+          (
+            changed.hasOnly(['votingOpen'])
+            && resource.data.roundComplete == false
+            && request.resource.data.round == resource.data.round
+            && request.resource.data.roundComplete == resource.data.roundComplete
+            && request.resource.data.votingOpen is bool
+          )
+          || (
+            changed.hasOnly(['round', 'votingOpen', 'roundComplete'])
+            && resource.data.roundComplete == true
+            && request.resource.data.round == resource.data.round + 1
+            && request.resource.data.votingOpen == true
+            && request.resource.data.roundComplete == false
+          )
+          || (
+            changed.hasOnly(['votingOpen', 'roundComplete'])
+            && resource.data.roundComplete == false
+            && request.resource.data.round == resource.data.round
+            && request.resource.data.votingOpen == false
+            && request.resource.data.roundComplete == true
+          )
+        );
+    }
+
+    function validScoreUpdate(gameCode, teamId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let result = getAfter(
+        resultPath(gameCode, request.resource.data.lastResultId)
+      ).data;
+      let game = get(gamePath(gameCode)).data;
+      return ownsGame(gameCode)
+        && changed.hasOnly(['score', 'lastResultId'])
+        && request.resource.data.score is int
+        && request.resource.data.lastResultId is string
+        && request.resource.data.lastResultId.size() > 0
+        && existsAfter(resultPath(
+          gameCode,
+          request.resource.data.lastResultId
+        ))
+        && result.teamId == teamId
+        && result.round == game.round
+        && result.score == request.resource.data.score
+        && result.delta == request.resource.data.score - resource.data.score
+        && result.teamName == resource.data.name;
+    }
+
+    function validResultCreate(gameCode, resultId) {
+      let result = request.resource.data;
+      let teamBefore = get(teamPath(gameCode, result.teamId)).data;
+      let teamAfter = getAfter(teamPath(gameCode, result.teamId)).data;
+      let game = get(gamePath(gameCode)).data;
+      return ownsGame(gameCode)
+        && exists(teamPath(gameCode, result.teamId))
+        && result.keys().hasAll([
+          'round',
+          'teamId',
+          'teamName',
+          'choice',
+          'roll',
+          'rewardChance',
+          'delta',
+          'score',
+          'timestamp'
+        ])
+        && result.keys().hasOnly([
+          'round',
+          'teamId',
+          'teamName',
+          'choice',
+          'roll',
+          'rewardChance',
+          'delta',
+          'score',
+          'timestamp'
+        ])
+        && result.round == game.round
+        && result.teamName == teamBefore.name
+        && teamAfter.score is int
+        && teamAfter.lastResultId == resultId
+        && teamAfter.score == result.score
+        && result.score - teamBefore.score == result.delta
+        && result.choice in ['Safe', 'Explorer', 'Treasure']
+        && (
+          result.roll is int
+          || result.roll is float
+        )
+        && result.roll >= 0
+        && result.roll < 1
+        && (
+          result.rewardChance is int
+          || result.rewardChance is float
+        )
+        && result.timestamp is int;
+    }
+
+    match /games/{gameCode} {
+      allow get: if ownsGame(gameCode) || isStudent();
+      allow list: if isLeader() && resource.data.ownerUid == request.auth.uid;
+
+      allow create: if isLeader()
+        && request.resource.data.keys().hasAll([
+          'ownerUid',
+          'round',
+          'votingOpen',
+          'roundComplete'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'ownerUid',
+          'round',
+          'votingOpen',
+          'roundComplete'
+        ])
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.round == 1
+        && request.resource.data.votingOpen == false
+        && request.resource.data.roundComplete == false;
+
+      allow update: if ownsGame(gameCode) && validGameUpdate();
+      allow delete: if ownsGame(gameCode);
+
+      match /teams/{teamId} {
+        allow get: if ownsGame(gameCode) || ownsTeam(gameCode, teamId);
+        allow list: if ownsGame(gameCode);
+        allow create: if validNewTeam(gameCode, teamId);
+        allow update: if validScoreUpdate(gameCode, teamId);
+        allow delete: if ownsGame(gameCode);
+      }
+
+      match /teamNames/{nameId} {
+        allow get: if ownsGame(gameCode) || isStudent();
+        allow list: if ownsGame(gameCode);
+        allow create: if validNewTeamName(gameCode, nameId);
+        allow update: if false;
+        allow delete: if ownsGame(gameCode);
+      }
+
+      match /votes/{roundId} {
+        allow read, delete: if ownsGame(gameCode);
+        allow create: if votingIsOpen(gameCode)
+          && request.resource.data.keys().hasOnly(['round'])
+          && isCurrentRound(gameCode, request.resource.data.round)
+          && roundId.matches('^round[0-9]+$');
+        allow update: if votingIsOpen(gameCode)
+          && request.resource.data.diff(resource.data)
+            .affectedKeys().hasOnly(['round'])
+          && isCurrentRound(gameCode, request.resource.data.round)
+          && roundId.matches('^round[0-9]+$');
+
+        match /teams/{teamId} {
+          function validVote() {
+            let team = get(teamPath(gameCode, teamId)).data;
+            return ownsTeam(gameCode, teamId)
+              && votingIsOpen(gameCode)
+              && isCurrentRound(gameCode, request.resource.data.round)
+              && roundId.matches('^round[0-9]+$')
+              && request.resource.data.keys().hasAll([
+                'teamId',
+                'teamName',
+                'choice',
+                'round',
+                'timestamp'
+              ])
+              && request.resource.data.keys().hasOnly([
+                'teamId',
+                'teamName',
+                'choice',
+                'round',
+                'timestamp'
+              ])
+              && request.resource.data.teamId == teamId
+              && request.resource.data.teamName == team.name
+              && request.resource.data.choice in [
+                'Safe',
+                'Explorer',
+                'Treasure'
+              ]
+              && request.resource.data.timestamp is int;
+          }
+
+          allow get: if ownsGame(gameCode) || ownsTeam(gameCode, teamId);
+          allow list: if ownsGame(gameCode);
+          allow create, update: if validVote();
+          allow delete: if ownsGame(gameCode);
+        }
+      }
+
+      match /results/{resultId} {
+        allow get, list: if ownsGame(gameCode)
+          || ownsTeam(gameCode, resource.data.teamId);
+        allow create: if validResultCreate(gameCode, resultId);
+        allow update: if false;
+        allow delete: if ownsGame(gameCode);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

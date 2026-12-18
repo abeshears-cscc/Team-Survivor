@@ -1,4 +1,15 @@
-import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
+
+import {
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  setPersistence,
+  browserLocalPersistence,
+  signInAnonymously,
+  signInWithPopup,
+  signOut
+} from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
 
 import {
   getFirestore,
@@ -10,11 +21,12 @@ import {
   setDoc,
   updateDoc,
   onSnapshot,
-  query
-} from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+  query,
+  where
+} from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
 
 const firebaseConfig = {
-  apiKey: "YOUR_API_KEY",
+  apiKey: "AIzaSyA45IbratINnm77qEqtgg_oIKeH7TELt9I",
   authDomain: "columbia-state-survivor.firebaseapp.com",
   projectId: "columbia-state-survivor",
   storageBucket: "columbia-state-survivor.firebasestorage.app",
@@ -24,11 +36,25 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
+const studentApp = initializeApp(firebaseConfig, "student");
 
 const db = getFirestore(app);
+const studentDb = getFirestore(studentApp);
+const auth = getAuth(app);
+const studentAuth = getAuth(studentApp);
 
 export {
   db,
+  studentDb,
+  auth,
+  studentAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  setPersistence,
+  browserLocalPersistence,
+  signInAnonymously,
+  signInWithPopup,
+  signOut,
   collection,
   doc,
   addDoc,
@@ -37,5 +63,6 @@ export {
   setDoc,
   updateDoc,
   onSnapshot,
-  query
+  query,
+  where
 };

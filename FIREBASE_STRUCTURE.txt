@@ -3,29 +3,77 @@ FIREBASE DATA STRUCTURE
 
 Firebase initialization
 -----------------------
-The shared Firestore instance is initialized in firebase.js. Both host.html
-and team.html import this database instance. Use the same Firebase project
-when inspecting data in the Firebase console.
+Firebase is initialized in firebase.js. The host and dashboard use the
+default Firebase app; the student page uses a separate named app so its
+anonymous session does not replace a leader's Google session in another tab.
+Both apps point to the same Firestore project.
+
+Authentication and ownership
+----------------------------
+The host and dashboard require the configured, verified Google leader account.
+New game documents contain ownerUid, which the host sets to the authenticated
+leader's UID. The student page signs in anonymously and each team document
+stores that student's auth UID. localStorage stores only the game/team
+selection; it is not an authorization credential.
+Game documents created before ownerUid was added are intentionally inaccessible
+to the host under the new rules; ownership is never claimed by whichever user
+signs in first.
+
+The student creates a team and its name reservation in one Firestore
+transaction. The authenticated leader's browser resolves rounds; rules require
+each score change and its result document to be written together. The leader
+is therefore trusted to run the game honestly. firestore.rules denies access
+by default and scopes management to the configured leader and student reads
+and votes to the owning anonymous UID.
+
+Deployment setup
+----------------
+Replace the placeholder apiKey in firebase.js with the Web app config from
+the Firebase project. Enable Google and Anonymous providers in Firebase
+Authentication, and ensure the production host is an authorized domain.
+The leader email is allowlisted in firebase.js and firestore.rules; keep those
+values in sync if it changes.
+
+Deploy the Firestore rules from the repository root with:
+
+  firebase deploy --only firestore:rules
+
+This app does not use Cloud Functions and does not require a billing account
+for its app logic. Firestore and Auth usage remains subject to Firebase plan
+quotas. Test the rules in the Firebase Emulator Suite before deploying.
+
+The Firestore rules tests can be run with the emulator and Firebase CLI:
+
+  npm install
+  firebase emulators:exec --project demo-statistics-survivor --only firestore "npm run test:rules"
+
+The emulator requires Java and the Firebase CLI.
 
 Top-level layout
 ----------------
 
 games (collection)
   {gameCode} (document)
+    ownerUid: Firebase Auth UID of the leader
     round: number
     votingOpen: boolean
     roundComplete: boolean
 
     teams (subcollection)
       {teamId} (document)
+        uid: Firebase Auth UID of the anonymous student who created the team
         name: display name
         normalizedName: normalized name used for duplicate checks
+        nameKey: encoded normalized name used by teamNames
         score: current score
+        lastResultId: most recent result paired with the score
 
     teamNames (subcollection)
       {encodedName} (document)
         teamId: ID of the corresponding teams document
         name: display name
+        nameKey: encoded normalized name
+        uid: Firebase Auth UID of the student who reserved the name
 
     votes (subcollection)
       round01 (document; round marker, created when a new vote is submitted)

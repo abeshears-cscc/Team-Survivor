@@ -19,6 +19,19 @@ body{
     font-family:Arial,sans-serif;
 }
 
+body:not(.authenticated) > :not(.page-header):not(#gameSelectionDialog){
+    display:none;
+}
+
+#leaderAuth{
+    padding:8px 0 16px;
+    border-bottom:1px solid #ddd;
+}
+
+body:not(.authenticated) #gamePickerContent{
+    display:none;
+}
+
 h1{
     margin:0 0 24px;
     color:#002E5D;
@@ -453,10 +466,10 @@ dialog::backdrop{
     <button id="openGameDialogBtn"
             class="gear-button"
             type="button"
-            aria-label="Choose a game"
+            aria-label="Account and game selection"
             aria-haspopup="dialog"
             aria-controls="gameSelectionDialog"
-            title="Choose a game">⚙</button>
+            title="Account and game selection">⚙</button>
 </header>
 
 <dialog id="gameSelectionDialog"
@@ -469,7 +482,23 @@ dialog::backdrop{
                 aria-label="Close dialog"
                 title="Close dialog">×</button>
     </div>
-    <div class="game-picker">
+    <section id="leaderAuth"
+             role="region"
+             aria-labelledby="leaderAuthTitle">
+        <h3 id="leaderAuthTitle">Leader account</h3>
+        <p id="leaderAuthStatus"
+           role="status"
+           aria-live="polite">Sign in with the authorized Google account to view games.</p>
+        <button id="googleSignInBtn"
+                class="load-game-button"
+                type="button">Sign in with Google</button>
+        <button id="googleSignOutBtn"
+                class="load-game-button"
+                type="button"
+                hidden>Sign out</button>
+    </section>
+    <div id="gamePickerContent"
+         class="game-picker">
         <label for="gameSelect">Game</label>
         <select id="gameSelect">
             <option value="">Loading games...</option>
@@ -598,12 +627,23 @@ dialog::backdrop{
 <script type="module">
 
 import {
+    auth,
     collection,
     db,
     doc,
-    onSnapshot
+    onSnapshot,
+    onAuthStateChanged,
+    GoogleAuthProvider,
+    signInWithPopup,
+    signOut,
+    query,
+    where
 }
 from "./firebase.js";
+
+const AUTHORIZED_LEADER_EMAIL = "aaron.beshears@gmail.com";
+const googleProvider = new GoogleAuthProvider();
+const leaderAuthStatus = document.getElementById("leaderAuthStatus");
 
 const gameSelect =
 document.getElementById("gameSelect");
@@ -652,6 +692,30 @@ let unsubscribeTeams = null;
 let unsubscribeResults = null;
 let unsubscribeRoundVotes = null;
 let unsubscribeLegacyRoundVotes = null;
+let unsubscribeGames = null;
+
+document
+.getElementById("googleSignInBtn")
+.addEventListener("click", async()=>{
+    leaderAuthStatus.textContent = "Signing in...";
+    try{
+        await signInWithPopup(auth, googleProvider);
+    }catch(error){
+        leaderAuthStatus.textContent =
+            `Unable to sign in: ${error.message}`;
+    }
+});
+
+document
+.getElementById("googleSignOutBtn")
+.addEventListener("click", async()=>{
+    try{
+        await signOut(auth);
+    }catch(error){
+        leaderAuthStatus.textContent =
+            `Unable to sign out: ${error.message}`;
+    }
+});
 
 function setStatus(message){
     dashboardStatus.textContent = message;
@@ -1092,8 +1156,13 @@ gameSelectionDialog.addEventListener(
 
 loadGameButton.addEventListener("click", loadSelectedGame);
 
-onSnapshot(
-    collection(db, "games"),
+function watchGames(){
+    unsubscribeGames?.();
+    unsubscribeGames = onSnapshot(
+    query(
+        collection(db, "games"),
+        where("ownerUid", "==", auth.currentUser.uid)
+    ),
     snapshot=>{
         const games =
             snapshot.docs
@@ -1161,7 +1230,48 @@ onSnapshot(
     error=>{
         setStatus(`Unable to load games: ${error.message}`);
     }
-);
+    );
+}
+
+onAuthStateChanged(auth, user=>{
+    if(!user){
+        document.body.classList.remove("authenticated");
+        document.getElementById("googleSignInBtn").hidden = false;
+        document.getElementById("googleSignOutBtn").hidden = true;
+        leaderAuthStatus.textContent =
+            "Sign in with the authorized Google account to view games.";
+        unsubscribeGames?.();
+        unsubscribeGames = null;
+        stopSelectedGameListeners();
+        selectGame(null);
+        return;
+    }
+
+    if(
+        user.email?.toLowerCase() !== AUTHORIZED_LEADER_EMAIL ||
+        user.emailVerified !== true ||
+        user.providerData.every(provider=>provider.providerId !== "google.com")
+    ){
+        document.body.classList.remove("authenticated");
+        unsubscribeGames?.();
+        unsubscribeGames = null;
+        stopSelectedGameListeners();
+        selectGame(null);
+        leaderAuthStatus.textContent =
+            `This account is not authorized: ${user.email ?? "unknown account"}.`;
+        signOut(auth).catch(error=>{
+            leaderAuthStatus.textContent =
+                `Unable to sign out unauthorized account: ${error.message}`;
+        });
+        return;
+    }
+
+    document.body.classList.add("authenticated");
+    document.getElementById("googleSignInBtn").hidden = true;
+    document.getElementById("googleSignOutBtn").hidden = false;
+    leaderAuthStatus.textContent = `Signed in as ${user.email}.`;
+    watchGames();
+});
 
 </script>
 
