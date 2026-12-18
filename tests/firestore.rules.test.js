@@ -188,6 +188,28 @@ test("leaders can list only games owned by the signed-in UID", async () => {
   );
 });
 
+test("leaders can create games after checking that the code is unused", async () => {
+  const db = leaderDb();
+  const gameRef = doc(db, "games", "NEW-ROOM");
+
+  await assertSucceeds(
+    runTransaction(db, async (transaction) => {
+      const game = await transaction.get(gameRef);
+      if (game.exists()) {
+        return false;
+      }
+
+      transaction.set(gameRef, {
+        ownerUid: leaderUid,
+        round: 1,
+        votingOpen: false,
+        roundComplete: false
+      });
+      return true;
+    })
+  );
+});
+
 test("leaders can update score only with its matching round result", async () => {
   const db = leaderDb();
   const teamRef = doc(db, "games", "ROOM", "teams", "team-a");

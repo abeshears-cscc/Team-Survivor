@@ -39,6 +39,17 @@ service cloud.firestore {
         && get(gamePath(gameCode)).data.ownerUid == request.auth.uid;
     }
 
+    function canReadGame(gameCode) {
+      return isStudent()
+        || (
+          isLeader()
+          && (
+            !exists(gamePath(gameCode))
+            || get(gamePath(gameCode)).data.ownerUid == request.auth.uid
+          )
+        );
+    }
+
     function ownsTeam(gameCode, teamId) {
       return isStudent()
         && exists(teamPath(gameCode, teamId))
@@ -224,7 +235,7 @@ service cloud.firestore {
     }
 
     match /games/{gameCode} {
-      allow get: if ownsGame(gameCode) || isStudent();
+      allow get: if canReadGame(gameCode);
       allow list: if isLeader() && resource.data.ownerUid == request.auth.uid;
 
       allow create: if isLeader()
